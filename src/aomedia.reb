@@ -1,33 +1,114 @@
 REBOL [
-	title:  "Rebol/AOMedia module builder"
-	type:    module
-	date:    1-Jul-2024
-	home:    https://github.com/Oldes/Rebol-AOMedia
-	version: 0.0.1
-	author: @Oldes
+	Title:   "Rebol AOMedia Extension"
+	Name:    aomedia
+	Version: 0.1.0
+	Needs:   3.22.5
+	Author:  @Oldes
+	License: MIT
+	Options: [delay]
+	Url:     https://github.com/Oldes/Rebol-AOMedia
+	Purpose: {
+		AV1 video encoding using libaom (https://aomedia.googlesource.com/aom).
+		Images are encoded into a stream of OBUs (the AV1 low overhead
+		bitstream format).
+
+		Data only - never evaluated. The C header (gen-aomedia.h) and the
+		command table (gen-aomedia.c) are generated from this file by
+		make-extension.r3.
+	}
 ]
 
-;- all extension command specifications ----------------------------------------
-commands: [
-	init-words:    [args [block!] type [block!]] ;; used internaly only!
+;; ---------------------------------------------------------------------------
+;; Banner put on top of the generated files.
+logo: {//   ____  __   __        ______        __
+//  / __ \/ /__/ /__ ___ /_  __/__ ____/ /
+// / /_/ / / _  / -_|_-<_ / / / -_) __/ _ \
+// \____/_/\_,_/\__/___(@)_/  \__/\__/_// /
+//  ~~~ oldes.huhuman at gmail.com ~~~ /_/
+//
+// Project: Rebol/AOMedia extension
+// SPDX-License-Identifier: MIT
+// =============================================================================
+// NOTE: auto-generated file, do not modify!}
 
+;; ---------------------------------------------------------------------------
+;; C-side configuration
+;;
+;; libaom's headers are included here and not through `c-include:`, which
+;; the generator emits only for the library build, while the declarations
+;; below need them in both.
+c-header: {
+#include <aom/aom_encoder.h>
+#include <aom/aomcx.h>
+#include <aom/aom_image.h>
+
+extern REBCNT Handle_AV1Encoder;
+
+typedef struct AOMEncoderContext {
+	aom_codec_ctx_t      codec;
+	aom_codec_enc_cfg_t  cfg;
+	unsigned int         frame_index;
+	int                  initialized;  // aom_codec_enc_init succeeded
+	int                  finished;     // the stream was flushed
+} AOMEncoderContext;
+
+int  AV1Encoder_free(void* hndl);
+int  AV1Encoder_get_path(REBHOB *hob, REBCNT word, REBCNT *type, RXIARG *arg);
+int  AV1Encoder_mold(REBHOB *hob, REBSER *str);
+}
+
+;; ---------------------------------------------------------------------------
+;; Words resolved at init time through RL_MAP_WORDS.
+;;
+;; `arg` lists the names of `config-options` below; the handle's field names
+;; (buffer, header) are added from `handles:` by the generator.
+words: [
+	arg: [
+		usage rate-control constant-quality cpu-used
+		g_usage g_threads g_profile g_bit_depth g_input_bit_depth
+		g_timebase_num g_timebase_den g_error_resilient g_pass g_lag_in_frames
+		rc_dropframe_thresh rc_resize_mode rc_resize_denominator
+		rc_resize_kf_denominator rc_superres_mode rc_superres_denominator
+		rc_superres_kf_denominator rc_superres_qthresh rc_superres_kf_qthresh
+		rc_end_usage rc_target_bitrate rc_min_quantizer rc_max_quantizer
+		rc_undershoot_pct rc_overshoot_pct rc_buf_sz rc_buf_initial_sz
+		rc_buf_optimal_sz rc_2pass_vbr_bias_pct rc_2pass_vbr_minsection_pct
+		rc_2pass_vbr_maxsection_pct fwd_kf_enabled kf_mode kf_min_dist
+		kf_max_dist sframe_dist sframe_mode large_scale_tile monochrome
+	]
+]
+
+;; ---------------------------------------------------------------------------
+;; Handle types and their path accessors.
+handles: [
+	AV1Encoder: [
+		"AV1Encoder encoder instance"
+		;NAME   GET      SET   DESCRIPTION
+		buffer  binary!  none  "Output buffer with encoded data"
+		header  binary!  none  "obu_sequence_header"
+	]
+]
+
+;; ---------------------------------------------------------------------------
+;; Commands. Order is significant - it fixes the command indices.
+;; The `_init` command is injected as the first one by the generator.
+commands: [
 	make-encoder: [
 		"Initialize a new AV1 Encoder"
 		size [pair!] "Size of the output"
-		/with config [block!]
+		/with "Encoder options (see `config-options`)"
+		 config [block!]
 	]
 	encode-frame: [
 		"Encode an image into a AV1Encoder object"
 		encoder [handle!] "AV1Encoder object to which the frame is to be added"
-		;time  [time! number!]  "Timestamp of this frame"
 		image [image! none!] "Rebol image to be added. Use `none` to finish the stream."
 	]
-;	image-to-yuv420: [
-;		image [image!]
-;	]
 ]
 
-ext-values: {
+;; ---------------------------------------------------------------------------
+;; Module body.
+mezzanine: [
 AOM_USAGE_GOOD_QUALITY: 0 ;; usage parameter analogous to AV1 GOOD QUALITY mode
 AOM_USAGE_REALTIME:     1 ;; usage parameter analogous to AV1 REALTIME mode
 AOM_USAGE_ALL_INTRA:    2 ;; usage parameter analogous to AV1 all intra mode
@@ -47,12 +128,13 @@ AOM_SUPERRES_AUTO:    4 ;; Full-resolution or super-resolution and the scale (in
 
 config-options: [
     ;- Encoder options
-    usage: integer!   "AOM_USAGE_GOOD_QUALITY, AOM_USAGE_REALTIME or AOM_USAGE_ALL_INTRA"
-    rate-control: integer! "0-3"
+    usage:                       integer! "AOM_USAGE_GOOD_QUALITY, AOM_USAGE_REALTIME or AOM_USAGE_ALL_INTRA (selects the defaults of the other options)"
+    rate-control:                integer! "Rate control algorithm (AOM_VBR, AOM_CBR, AOM_CQ or AOM_Q); the same as rc_end_usage"
     constant-quality:            integer! "Ensure that every frame gets the number of bits it deserves to achieve a certain (perceptual) quality level, rather than encoding each frame to meet a bit rate target"
+    cpu-used:                    integer! "Speed/quality trade-off (0 = slowest, best quality; up to 9 for AOM_USAGE_ALL_INTRA, 10 for AOM_USAGE_REALTIME)"
 
     ;- Generic settings
-    g_usage:                     integer! "Algorithm specific `usage` value"
+    g_usage:                     integer! "The same as `usage`"
     g_threads:                   integer! "Maximum number of threads to use"
     g_profile:                   integer! "Bitstream profile to use"
     g_bit_depth:                 integer! "Bit-depth of the codec"
@@ -104,246 +186,4 @@ config-options: [
     large_scale_tile:            integer! "A value of 0 implies a normal non-large-scale tile coding. A value of 1 implies a large-scale tile coding."
     monochrome:                  integer! "If this is nonzero, the encoder will generate a monochrome stream with no chroma planes"
 ]
-}
-
-words: transcode ext-values
-arg-words:   copy [] foreach [a b c] words/config-options [append arg-words a]
-
-[
-foreach [a b c] config-options [
-	w: form a
-	print rejoin [{case W_ARG_} uppercase copy w {:^/    cfg.} w { = arg.int64;^/    break;}
-	]
 ]
-]
-
-
-handles: make map! [
-	AV1Encoder: [
-		"AV1Encoder encoder instance"
-		buffer  binary!  none  "Output buffer with encoded data"
-		header  binary!  none  "obu_sequence_header"
-	]
-]
-
-handles-doc: copy {}
-
-foreach [name spec] handles [
-	append handles-doc ajoin [
-		LF LF "#### __" uppercase form name "__ - " spec/1 LF
-		LF "```rebol"
-		LF ";Refinement       Gets                Sets                          Description"
-	]
-	foreach [name gets sets desc] next spec [
-		append handles-doc rejoin [
-			LF
-			#"/" pad name 17
-			pad mold gets 20
-			pad mold sets 30
-			#"^"" desc #"^""
-		]
-		append arg-words name
-	]
-	append handles-doc "^/```"
-]
-;print handles-doc
-arg-words: unique arg-words
-
-type-words: [
-	;@@ Order is important!
-]
-
-
-;-------------------------------------- ----------------------------------------
-reb-code: ajoin [
-	"REBOL [Title: {Rebol AOMedia Extension} "
-	"Type: module "
-	"Version: 0.0.0.1 "
-	"Needs: 3.14.1 "
-	"Home:  https://github.com/Oldes/Rebol-AOMedia "
-	"]"
-]
-enu-commands:  "" ;; command name enumerations
-cmd-declares:  "" ;; command function declarations
-cmd-dispatch:  "" ;; command functionm dispatcher
-
-ma-arg-words: "enum ma_arg_words {W_ARG_0"
-ma-type-words: "enum ma_type_words {W_TYPE_0"
-
-;- generate C and Rebol code from the command specifications -------------------
-foreach [name spec] commands [
-	append reb-code ajoin [lf name ": command "]
-	new-line/all spec false
-	append/only reb-code mold spec
-
-	name: form name
-	replace/all name #"-" #"_"
-	replace/all name #"?" #"q"
-	
-	append enu-commands ajoin ["^/^-CMD_MINIAUDIO_" uppercase copy name #","]
-
-	append cmd-declares ajoin ["^/int cmd_" name "(RXIFRM *frm, void *ctx);"]
-	append cmd-dispatch ajoin ["^-cmd_" name ",^/"]
-]
-
-;- additional Rebol initialization code ----------------------------------------
-
-foreach word arg-words [
-	word: uppercase form word
-	replace/all word #"-" #"_"
-	replace/all word #"?" #"Q"
-	append ma-arg-words ajoin [",^/^-W_ARG_" word]
-]
-
-foreach word type-words [
-	word: uppercase form word
-	replace/all word #"-" #"_"
-	append ma-type-words ajoin [",^/^-W_TYPE_" word]
-]
-
-append ma-arg-words "^/};"
-append ma-type-words "^/};"
-append reb-code ajoin [{
-init-words } mold/flat arg-words mold/flat type-words {
-protect/hide 'init-words
-} ext-values
-]
-
-;append reb-code {}
-
-;print reb-code
-
-;- convert Rebol code to C-string ----------------------------------------------
-init-code: copy ""
-foreach line split reb-code lf [
-	replace/all line #"^"" {\"}
-	append init-code ajoin [{\^/^-"} line {\n"}] 
-]
-
-;-- C file aomedia -------------------------------------------------------------
-
-logo: next {
-//   ____  __   __        ______        __
-//  / __ \/ /__/ /__ ___ /_  __/__ ____/ /
-// / /_/ / / _  / -_|_-<_ / / / -_) __/ _ \
-// \____/_/\_,_/\__/___(@)_/  \__/\__/_// /
-//  ~~~ oldes.huhuman at gmail.com ~~~ /_/
-//
-// Project: Rebol/AOMedia extension
-// SPDX-License-Identifier: MIT
-// =============================================================================
-// NOTE: auto-generated file, do not modify!
-}
-
-header: {$logo
-#include "rebol-extension.h"
-#include "aomedia-common.h"
-
-#define SERIES_TEXT(s)   ((char*)SERIES_DATA(s))
-
-#define MIN_REBOL_VER 3
-#define MIN_REBOL_REV 14
-#define MIN_REBOL_UPD 1
-#define VERSION(a, b, c) (a << 16) + (b << 8) + c
-#define MIN_REBOL_VERSION VERSION(MIN_REBOL_VER, MIN_REBOL_REV, MIN_REBOL_UPD)
-
-extern REBCNT Handle_AV1Encoder;
-
-extern u32* arg_words;
-extern u32* type_words;
-
-enum ext_commands {$enu-commands
-};
-
-$cmd-declares
-
-$ma-arg-words
-$ma-type-words
-
-typedef int (*MyCommandPointer)(RXIFRM *frm, void *ctx);
-
-#define AOMEDIA_EXT_INIT_CODE $init-code
-
-#ifdef  USE_TRACES
-#include <stdio.h>
-#define debug_print(fmt, ...) do { printf(fmt, __VA_ARGS__); } while (0)
-#define trace(str) puts(str)
-#else
-#define debug_print(fmt, ...)
-#define trace(str) 
-#endif
-
-}
-;;------------------------------------------------------------------------------
-ctable: {$logo
-#include "aomedia-rebol-extension.h"
-MyCommandPointer Command[] = {
-$cmd-dispatch};
-}
-
-;- output generated files ------------------------------------------------------
-write %aomedia-rebol-extension.h reword :header self
-write %aomedia-commands-table.c  reword :ctable self
-
-
-
-;; README documentation...
-doc: clear ""
-hdr: clear ""
-arg: clear ""
-cmd: desc: a: t: s: readme: r: none
-parse commands [
-	any [
-		quote init-words: skip
-		|
-		set cmd: set-word! into [
-			(clear hdr clear arg r: none)
-			(append hdr ajoin [LF LF "#### `" cmd "`"])
-			set desc: opt string!
-			any [
-				set a word!
-				set t opt block!
-				set s opt string!
-				(
-					unless r [append hdr ajoin [" `:" a "`"]]
-					append arg ajoin [LF "* `" a "`"] 
-					if t [append arg ajoin [" `" mold t "`"]]
-					if s [append arg ajoin [" " s]]
-				)
-				|
-				set r refinement!
-				set s opt string!
-				(
-					append arg ajoin [LF "* `/" r "`"] 
-					if s [append arg ajoin [" " s]]
-				)
-			]
-			(
-				append doc hdr
-				append doc LF
-				append doc any [desc ""]
-				append doc arg
-			)
-		]
-	]
-]
-
-try/except [
-	readme: read/string %../README.md
-	readme: clear find/tail readme "## Extension commands:"
-	append readme ajoin [
-		LF doc
-		LF LF
-		LF "## Used handles and its getters / setters" 
-		handles-doc
-		LF LF
-		LF "## Other extension values:"
-		LF "```rebol"
-		trim/tail ext-values
-		LF "```"
-		LF
-	]
-	write %../README.md head readme
-] :print
-
-

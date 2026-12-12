@@ -1,123 +1,187 @@
 ;-    .-.                                                                       
-;-   /'v'\   SISKIN-Builder 3.17.0 project file                                 
+;-   /'v'\   SISKIN-Builder project file                                        
 ;-  (/uOu\)  https://github.com/Siskin-framework/Builder/                       
 ;-===="="=======================================================================
-git:    https://aomedia.googlesource.com/aom
+
+;-      For: https://github.com/Oldes/Rebol-AOMedia
+;-------------------------------------------------------------------------------
+needs: [siskin 0.23.0]
+
+git: https://aomedia.googlesource.com/aom
+
+compiler: clang
+version: 0.1.0
 
 ;define: USE_TRACES
-compiler: clang
-strip: on
 
 ;- options common for all Rebol extensions ----------------------
 #if Windows? [
 	define: TO_WINDOWS
 	define: _CRT_SECURE_NO_WARNINGS
+	define: UNICODE
+	define: _UNICODE
+	set-env CMAKE_GEN: {-G "Visual Studio 17 2022"}
 ]
 #if macOS?   [
 	define: TO_OSX
 	define: HAS_BOOL
+	set-env CMAKE_GEN: ""
 ]
 #if Linux? [
 	define: TO_LINUX
 	compiler: gcc
+	set-env CMAKE_GEN: ""
 ]
 
 define: ENDIAN_LITTLE
+;; Selects the amalgamated `rebol-extension.h` in the generated header.
 define: REB_EXT
-define: UNICODE
-define: _UNICODE
 
-target-x86: [
-	arch: x86
-	#if Windows? [ defines: [ TO_WIN32 _WIN32 ] ]
-	#if Linux?   [ defines: [ TO_LINUX_X86    ] ]
-]
+;; libaom is built static (see `cmake-spec` below) and installed in
+;; $SISKIN_INSTALL/<arch>-static, so the extension is self-contained.
+;; Its assembly needs NASM on the PATH.
 target-x64: [
 	arch: x64
 	defines: [
 		_FILE_OFFSET_BITS=64
 		__LP64__ ; has long (integer) 64 bits
 	]
-	#if Windows? [ defines: [ TO_WIN32_X64 _WIN32 ] ]
-	#if Linux?   [ defines: [ TO_LINUX_X64        ] ]
-	#if macOS?   [ defines: [ TO_OSX_X64          ] flags: ["-arch x86_64"] ]
+	#if Windows? [ set CMAKE_ARCH: "-A x64" ]
+	#if Linux?   [ set CMAKE_ARCH: "" ]
+	#if macOS?   [
+		flags: ["-arch x86_64"]
+		set CMAKE_ARCH: [
+			"-DCMAKE_OSX_ARCHITECTURES=x86_64"
+			"-DCMAKE_OSX_DEPLOYMENT_TARGET=10.13"
+			"-DAOM_TARGET_CPU=x86_64"   ;; libaom detects the CPU of the (arm64) host otherwise
+		]
+	]
+	include: %$SISKIN_INSTALL/x64-static/include/
+	library: %$SISKIN_INSTALL/x64-static/lib/
 ]
 target-arm64: [
 	arch: arm64
-	;flags: ["-arch arm64"]
-	flags: "-target arm64-apple-darwin"
 	define: _FILE_OFFSET_BITS=64
 	define: __LP64__ ; has long (integer) 64 bits
 	define: __arm64__
-	define: TO_OSX_X64
+	#if macOS? [
+		flags: "-target arm64-apple-darwin"
+		set CMAKE_ARCH: [
+			"-DCMAKE_OSX_ARCHITECTURES=arm64"
+			"-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0"
+			"-DAOM_TARGET_CPU=arm64"
+		]
+	]
+	#if Windows? [ set CMAKE_ARCH: "-A arm64" ]
+	include: %$SISKIN_INSTALL/arm64-static/include/
+	library: %$SISKIN_INSTALL/arm64-static/lib/
+]
+;----------------------------------------------------------------
+
+flags:   [-O2 shared]
+include: %src/
+
+#if Posix? [
+	cflags: [-fPIC -fno-common]
+	;; Export only RX_Init/RX_Quit/RX_Call/RX_Abi (marked with API_EXPORT).
+	flag: "-fvisibility=hidden"
 ]
 
-aomedia: [
-	library: [%lib/ %aom %aom_av1_rc]
-	include: %aom/
-	include: %aom/third_party/libyuv/include/
+#if Windows?  [
+	compiler: clang
+	flags: "-fms-runtime-lib=dll"   ;; /MD like libaom (CMake's default); clang defaults to /MT
+	lflag: "-fuse-ld=lld"
+	upx: on
 ]
-libyuv: [
-	include: %aom/third_party/libyuv/include/
-	file: %aom/third_party/libyuv/source/convert.cc
-	file: %aom/third_party/libyuv/source/row_common.cc
-	file: %aom/third_party/libyuv/source/row_any.cc
-	file: %aom/third_party/libyuv/source/row_win.cc
-	file: %aom/third_party/libyuv/source/planar_functions.cc
-	file: %aom/third_party/libyuv/source/scale_common.cc
-	file: %aom/third_party/libyuv/source/scale_win.cc
-	file: %aom/third_party/libyuv/source/scale.cc
-	file: %aom/third_party/libyuv/source/scale_uv.cc
-	;file: %aom/third_party/libyuv/source/convert_from_argb.cc
-	;define: HAS_ARGBTOUVJROW_AVX2
+
+;- Linking the static libaom
+libaom-static: [
+	library: %aom
+	#if Posix? [
+		library: %m
+		library: %pthread
+	]
+	#if Linux? [
+		;; GNU ld hides all symbols coming from static archives, so libaom
+		;; cannot clash with other extensions or the host.
+		lflag: "-Wl,--exclude-libs,ALL"
+	]
+	#if macOS? [
+		;; Export only the extension entry points.
+		lflag: "-Wl,-exported_symbol,_RX_Init -Wl,-exported_symbol,_RX_Quit -Wl,-exported_symbol,_RX_Call -Wl,-exported_symbol,_RX_Abi"
+		lflag: "-Wl,-dead_strip"
+	]
 ]
 
 make-extension: [
-	:aomedia
-	;:libyuv
+	;- generate the extension header, command table and README --------
+	;; Produces %src/gen-aomedia.h and %src/gen-aomedia.c from the
+	;; declarative specification, and refreshes the reference section of
+	;; %README.md from the same file.
+	do %make-extension.r3 [%src/aomedia.reb --readme]
 	files: [
-		%src/aomedia-rebol-extension.c
+		%src/aomedia-ext.c
 		%src/aomedia-commands.c
-		%src/aomedia-commands-table.c
+		%src/gen-aomedia.c
 	]
-	flags:   [-O2 shared]
-	;- generate main extension header --------------------------------
-	do %src/aomedia-rebol-extension.r3 
 ]
 
+cmake-spec: [
+	set-env CMAKE_COMMON: [
+		"-DCMAKE_BUILD_TYPE=Release"
+		"-DCMAKE_VERBOSE_MAKEFILE=OFF"
+		"-DBUILD_SHARED_LIBS=OFF"
+		"-DCMAKE_POSITION_INDEPENDENT_CODE=ON"   ;; the archive ends up inside a shared .rebx
+		"-DCONFIG_PIC=1"
+	;- Only the encoder library is used:
+		"-DCONFIG_AV1_DECODER=0"
+		"-DENABLE_DOCS=0"
+		"-DENABLE_EXAMPLES=0"
+		"-DENABLE_TESTDATA=0"
+		"-DENABLE_TESTS=0"
+		"-DENABLE_TOOLS=0"
+	;- Above defined based on target
+		"$CMAKE_ARCH"
+	]
+]
 
 eggs: only [
-
-	#if Windows? [
-		"Build aom libraries (cmake) x64" [
-			name: %aom-libraries-x64
-			cmd %tmp/x64/ "cmake ../../aom/ -A x64 -DCMAKE_BUILD_TYPE=Release -DENABLE_EXAMPLES=OFF -DENABLE_TESTS=OFF -DENABLE_TOOLS=OFF"
-			cmd %tmp/x64/ "cmake --build . --config release -j 8"
-			cmd %tmp/x64/ "XCOPY /y Release\*.lib ..\..\lib\"
-		]
-		"Rebol aomedia extension: windows_x64" [
-			name: %aomedia-windows-x64
-			:make-extension
-			:target-x64
-		]
+	"Cmake libaom static - x64" [
+		name: %cmake-libaom-static-x64
+		:target-x64 :cmake-spec
+		cmd "cmake --fresh -B $SISKIN_TEMP/libaom-static-x64 $CMAKE_GEN -S aom/ $CMAKE_COMMON"
+		cmd "cmake --build    $SISKIN_TEMP/libaom-static-x64 --config release -j 8"
+		cmd "cmake --install  $SISKIN_TEMP/libaom-static-x64 --config release --prefix $SISKIN_INSTALL/x64-static"
+	]
+	"Cmake libaom static - arm64" [
+		name: %cmake-libaom-static-arm64
+		:target-arm64 :cmake-spec
+		cmd "cmake --fresh -B $SISKIN_TEMP/libaom-static-arm64 $CMAKE_GEN -S aom/ $CMAKE_COMMON"
+		cmd "cmake --build    $SISKIN_TEMP/libaom-static-arm64 --config release -j 8"
+		cmd "cmake --install  $SISKIN_TEMP/libaom-static-arm64 --config release --prefix $SISKIN_INSTALL/arm64-static"
 	]
 
+	;- Self-contained extension (static libaom) -----------------------------
+	#if Windows? [
+		"Rebol AOMedia extension: windows_x64" [
+			name: %aomedia-windows-x64
+			:make-extension :target-x64 :libaom-static
+		]
+	]
 	#if macOS? [
-		"Build aom libraries (cmake)" [
-			name: %libaom
-			cmd %tmp/macos/ "cmake ../../aom/ -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DENABLE_EXAMPLES=OFF -DENABLE_TESTS=OFF -DENABLE_TOOLS=OFF"
-			cmd %tmp/macos/ "cmake --build . --config release -j 8"
-			cmd %lib/ "mv ../tmp/macos/*.a ./"
-		]
-		"Rebol aomedia extension: macos_x64" [
+		"Rebol AOMedia extension: macos_x64" [
 			name: %aomedia-macos-x64
-			:make-extension
-			:target-x64
+			:make-extension :target-x64 :libaom-static
 		]
-		"Rebol aomedia extension: macos_arm64" [
+		"Rebol AOMedia extension: macos_arm64" [
 			name: %aomedia-macos-arm64
-			:make-extension
-			:target-arm64
+			:make-extension :target-arm64 :libaom-static
+		]
+	]
+	#if Linux? [
+		"Rebol AOMedia extension: linux_x64" [
+			name: %aomedia-linux-x64
+			:make-extension :target-x64 :libaom-static
 		]
 	]
 ]

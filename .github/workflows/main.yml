@@ -4,8 +4,9 @@ on:
   push:
     branches: [ master ]
     paths:
-      - src/**s
+      - src/**
       - ci-test.r3
+      - make-extension.r3
       - Rebol-AOMedia.nest
 
   pull_request:
@@ -16,72 +17,217 @@ on:
 
 jobs:
   windows:
-    runs-on: windows-latest
-    steps:
-    - name: Checkout repository
-      uses: actions/checkout@v4
-
-    - name: Install Siskin Builder
-      uses: oldes/install-siskin@v0.17.0
-
-    - name: Install YASM
-      run:  choco install yasm
-
-    - name: Build 64bit AOMedia libraries
-      run: ./siskin Rebol-AOMedia.nest aom-libraries-x64
-
-    - name: Build 64bit Rebol/AOMedia extension
-      run: ./siskin Rebol-AOMedia.nest --msvc -o ./aomedia-windows-x64.rebx aomedia-windows-x64
-
-    - name: Install Rebol for extension test
-      uses: oldes/install-rebol@v3.16.0
-      with:
-        product: Bulk
-
-    - name: Minimal Rebol/AOMedia extension test
-      run:  ./rebol3 ci-test.r3
-
-    - uses: actions/upload-artifact@v4
-      with:
-        name: Rebol-AOMedia-CI-${{github.run_id}}
-        path: ./*.rebx
-
-  macos:
     strategy:
       fail-fast: true
-    runs-on: macos-latest
+    runs-on: windows-2022
 
     steps:
     - name: Checkout repository
-      uses: actions/checkout@v4
+      uses: actions/checkout@v5
 
     - name: Install Siskin Builder
-      uses: oldes/install-siskin@v0.17.0
+      uses: oldes/install-siskin@v0.23.6
+
+    - name: Set Siskin locations
+      shell: bash
+      run: |
+        tee -a "$GITHUB_ENV" <<EOF
+        SISKIN_TEMP=$RUNNER_TEMP/siskin
+        SISKIN_INSTALL=$GITHUB_WORKSPACE/deps
+        REBOL_MODULES_DIR=$GITHUB_WORKSPACE/build
+        EOF
 
     - name: Install NASM
-      run:  brew install nasm
+      run: |
+        choco install nasm --no-progress
+        echo "C:\Program Files\NASM" >> $env:GITHUB_PATH
 
-    - name: Build AOMedia libraries
-      run: ./siskin Rebol-AOMedia.nest libaom
+    - name: Cache libaom install
+      id: libaom
+      uses: actions/cache@v5
+      with:
+        path: ${{ env.SISKIN_INSTALL }}
+        key: libaom-${{ runner.os }}-${{ github.job }}-${{ hashFiles('Rebol-AOMedia.nest') }}
+
+    - name: Build libaom static library
+      if: steps.libaom.outputs.cache-hit != 'true'
+      run: ./siskin Rebol-AOMedia.nest cmake-libaom-static-x64
 
     - name: Build 64bit Rebol AOMedia extension
-      run: ./siskin Rebol-AOMedia.nest -o ./aomedia-macos-x64.rebx aomedia-macos-x64
-
-    - name: Install Rebol for extension test
-      uses: oldes/install-rebol@v3.17.0
-      with:
-        product: Bulk # used `resize` in tests
+      run: ./siskin Rebol-AOMedia.nest -o ${{ env.REBOL_MODULES_DIR }}/aomedia-windows-x64.rebx --msvc aomedia-windows-x64
 
     - name: Test extension
-      run:  ./rebol3 ci-test.r3
+      run:  ./siskin --script ci-test.r3
 
-    ###############################################################################
-    # Collecting build artifacts...
-
-    - name: Compress Rebol/AOMedia extension
-      run:  gzip -9 ./aomedia-macos-x64.rebx
-
-    - uses: actions/upload-artifact@v4
+    - uses: actions/upload-artifact@v6
       with:
-        name: Rebol-AOMedia-macOS-${{github.run_id}}
-        path: ./*.rebx.gz
+        name: Rebol-AOMedia-Windows-${{github.run_id}}
+        path: ${{ env.REBOL_MODULES_DIR }}/*.rebx
+
+    - uses: actions/upload-artifact@v6
+      with:
+        name: Rebol-AOMedia-Windows-video-${{github.run_id}}
+        path: ./video.obu
+
+  linux:
+    strategy:
+      fail-fast: true
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v5
+
+    - name: Install Siskin Builder
+      uses: oldes/install-siskin@v0.23.6
+
+    - name: Set Siskin locations
+      shell: bash
+      run: |
+        tee -a "$GITHUB_ENV" <<EOF
+        SISKIN_TEMP=$RUNNER_TEMP/siskin
+        SISKIN_INSTALL=$GITHUB_WORKSPACE/deps
+        REBOL_MODULES_DIR=$GITHUB_WORKSPACE/build
+        EOF
+
+    - name: Install NASM
+      run: sudo apt-get install -y nasm
+
+    - name: Cache libaom install
+      id: libaom
+      uses: actions/cache@v5
+      with:
+        path: ${{ env.SISKIN_INSTALL }}
+        key: libaom-${{ runner.os }}-${{ github.job }}-${{ hashFiles('Rebol-AOMedia.nest') }}
+
+    - name: Build libaom static library
+      if: steps.libaom.outputs.cache-hit != 'true'
+      run: ./siskin Rebol-AOMedia.nest cmake-libaom-static-x64
+
+    - name: Build 64bit Rebol AOMedia extension
+      run: ./siskin Rebol-AOMedia.nest --gzip -o ${{ env.REBOL_MODULES_DIR }}/aomedia-linux-x64.rebx aomedia-linux-x64
+
+    - name: Test extension
+      run:  ./siskin --script ci-test.r3
+
+    - uses: actions/upload-artifact@v6
+      with:
+        name: Rebol-AOMedia-Linux-${{github.run_id}}
+        path: ${{ env.REBOL_MODULES_DIR }}/*.rebx.gz
+
+    - uses: actions/upload-artifact@v6
+      with:
+        name: Rebol-AOMedia-Linux-video-${{github.run_id}}
+        path: ./video.obu
+
+########################################################################
+####### Build macOS only on manual request                         #####
+####### - it's slow and often not available on Github              #####
+########################################################################
+  macos-x64:
+    if: github.event_name == 'workflow_dispatch' || github.run_attempt > 1
+    runs-on: macos-latest
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v5
+
+    - name: Install Siskin Builder (arm)
+      uses: oldes/install-siskin@v0.23.6
+      with:
+        arch: aarch64
+
+    - name: Install Siskin Builder (x64)
+      uses: oldes/install-siskin@v0.23.6
+      with:
+        arch: x86_64
+        name: siskin-x64
+
+    - name: Set Siskin locations
+      shell: bash
+      run: |
+        tee -a "$GITHUB_ENV" <<EOF
+        SISKIN_TEMP=$RUNNER_TEMP/siskin
+        SISKIN_INSTALL=$GITHUB_WORKSPACE/deps
+        REBOL_MODULES_DIR=$GITHUB_WORKSPACE/build
+        EOF
+
+    - name: Install NASM
+      run: brew install nasm
+
+    - name: Cache libaom install
+      id: libaom
+      uses: actions/cache@v5
+      with:
+        path: ${{ env.SISKIN_INSTALL }}
+        key: libaom-${{ runner.os }}-${{ github.job }}-${{ hashFiles('Rebol-AOMedia.nest') }}
+
+    - name: Build libaom static library
+      if: steps.libaom.outputs.cache-hit != 'true'
+      run: ./siskin Rebol-AOMedia.nest cmake-libaom-static-x64
+
+    - name: Build 64bit Rebol AOMedia extension
+      run: ./siskin Rebol-AOMedia.nest --gzip -o ${{ env.REBOL_MODULES_DIR }}/aomedia-macos-x64.rebx aomedia-macos-x64
+
+    - name: Test extension
+      run:  ./siskin-x64 --script ci-test.r3
+
+    - uses: actions/upload-artifact@v6
+      with:
+        name: Rebol-AOMedia-macos-intel-${{github.run_id}}
+        path: ${{ env.REBOL_MODULES_DIR }}/*.rebx.gz
+
+    - uses: actions/upload-artifact@v6
+      with:
+        name: Rebol-AOMedia-macos-intel-video-${{github.run_id}}
+        path: ./video.obu
+
+  macos-arm:
+    if: github.event_name == 'workflow_dispatch' || github.run_attempt > 1
+    runs-on: macos-latest
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v5
+
+    - name: Install Siskin Builder
+      uses: oldes/install-siskin@v0.23.6
+      with:
+        arch: aarch64
+
+    - name: Set Siskin locations
+      shell: bash
+      run: |
+        tee -a "$GITHUB_ENV" <<EOF
+        SISKIN_TEMP=$RUNNER_TEMP/siskin
+        SISKIN_INSTALL=$GITHUB_WORKSPACE/deps
+        REBOL_MODULES_DIR=$GITHUB_WORKSPACE/build
+        EOF
+
+    - name: Install NASM
+      run: brew install nasm
+
+    - name: Cache libaom install
+      id: libaom
+      uses: actions/cache@v5
+      with:
+        path: ${{ env.SISKIN_INSTALL }}
+        key: libaom-${{ runner.os }}-${{ github.job }}-${{ hashFiles('Rebol-AOMedia.nest') }}
+
+    - name: Build libaom static library
+      if: steps.libaom.outputs.cache-hit != 'true'
+      run: ./siskin Rebol-AOMedia.nest cmake-libaom-static-arm64
+
+    - name: Build 64bit Rebol AOMedia extension
+      run: ./siskin Rebol-AOMedia.nest --gzip -o ${{ env.REBOL_MODULES_DIR }}/aomedia-macos-arm64.rebx aomedia-macos-arm64
+
+    - name: Test extension
+      run:  ./siskin --script ci-test.r3
+
+    - uses: actions/upload-artifact@v6
+      with:
+        name: Rebol-AOMedia-macos-arm-${{github.run_id}}
+        path: ${{ env.REBOL_MODULES_DIR }}/*.rebx.gz
+
+    - uses: actions/upload-artifact@v6
+      with:
+        name: Rebol-AOMedia-macos-arm-video-${{github.run_id}}
+        path: ./video.obu

@@ -3,7 +3,7 @@
 
 # Rebol/AOMedia
 
-AOMedia extension for [Rebol3](https://github.com/Oldes/Rebol3) (version 3.14.1 and higher)
+AOMedia (AV1 video encoder) extension for [Rebol3](https://github.com/Oldes/Rebol3) (version 3.22.5 and higher)
 
 ## Usage
 ```rebol
@@ -15,6 +15,8 @@ aom/encode-frame :enc make image! [640x480 0.0.255]  ;; encode blue image
 write %video.obu aom/encode-frame :enc none          ;; write output into a file (using `none` to notify end of stream)
 release :enc                                         ;; release the encoder
 ```
+The output is a stream of OBUs (the AV1 low overhead bitstream format), which can be played for example with `ffplay video.obu`.
+
 It is possible to initialize the encoder with optional configurations, such as:
 ```rebol
 constrained-quality: [
@@ -22,6 +24,7 @@ constrained-quality: [
     rc_min_quantizer:  30
     rc_max_quantizer:  30
     rc_target_bitrate: 2000
+    cpu-used:          6    ;; faster than the default (0 = slowest, best quality)
 ]
 enc: aom/make-encoder/with 640x480 :constrained-quality
 ```
@@ -32,7 +35,7 @@ enc: aom/make-encoder/with 640x480 :constrained-quality
 #### `make-encoder` `:size`
 Initialize a new AV1 Encoder
 * `size` `[pair!]` Size of the output
-* `/with`
+* `/with` Encoder options (see `config-options`)
 * `config` `[block!]`
 
 #### `encode-frame` `:encoder` `:image`
@@ -73,12 +76,13 @@ AOM_SUPERRES_AUTO:    4 ;; Full-resolution or super-resolution and the scale (in
 
 config-options: [
     ;- Encoder options
-    usage: integer!   "AOM_USAGE_GOOD_QUALITY, AOM_USAGE_REALTIME or AOM_USAGE_ALL_INTRA"
-    rate-control: integer! "0-3"
+    usage:                       integer! "AOM_USAGE_GOOD_QUALITY, AOM_USAGE_REALTIME or AOM_USAGE_ALL_INTRA (selects the defaults of the other options)"
+    rate-control:                integer! "Rate control algorithm (AOM_VBR, AOM_CBR, AOM_CQ or AOM_Q); the same as rc_end_usage"
     constant-quality:            integer! "Ensure that every frame gets the number of bits it deserves to achieve a certain (perceptual) quality level, rather than encoding each frame to meet a bit rate target"
+    cpu-used:                    integer! "Speed/quality trade-off (0 = slowest, best quality; up to 9 for AOM_USAGE_ALL_INTRA, 10 for AOM_USAGE_REALTIME)"
 
     ;- Generic settings
-    g_usage:                     integer! "Algorithm specific `usage` value"
+    g_usage:                     integer! "The same as `usage`"
     g_threads:                   integer! "Maximum number of threads to use"
     g_profile:                   integer! "Bitstream profile to use"
     g_bit_depth:                 integer! "Bit-depth of the codec"
