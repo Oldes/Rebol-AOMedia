@@ -37,6 +37,8 @@ Initialize a new AV1 Encoder
 * `size` `[pair!]` Size of the output
 * `/with` Encoder options (see `config-options`)
 * `config` `[block!]`
+* `/file` Writes the stream into a file instead of the buffer
+* `target` `[file!]`
 
 #### `encode-frame` `:encoder` `:image`
 Encode an image into a AV1Encoder object

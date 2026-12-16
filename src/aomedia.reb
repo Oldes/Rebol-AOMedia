@@ -41,6 +41,7 @@ c-header: {
 #include <aom/aom_encoder.h>
 #include <aom/aomcx.h>
 #include <aom/aom_image.h>
+#include <stdio.h>
 
 extern REBCNT Handle_AV1Encoder;
 
@@ -50,6 +51,7 @@ typedef struct AOMEncoderContext {
 	unsigned int         frame_index;
 	int                  initialized;  // aom_codec_enc_init succeeded
 	int                  finished;     // the stream was flushed
+	FILE                *file;         // the output with /file, else NULL (the buffer is used)
 } AOMEncoderContext;
 
 int  AV1Encoder_free(void* hndl);
@@ -98,6 +100,8 @@ commands: [
 		size [pair!] "Size of the output"
 		/with "Encoder options (see `config-options`)"
 		 config [block!]
+		/file "Writes the stream into a file instead of the buffer"
+		 target [file!]
 	]
 	encode-frame: [
 		"Encode an image into a AV1Encoder object"

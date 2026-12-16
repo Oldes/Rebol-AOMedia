@@ -296,6 +296,48 @@ foreach [name type description] aom/config-options [
 ]
 
 ;;=============================================================================
+group "Encoding into a file"
+;;=============================================================================
+
+attempt [delete %test.obu]
+--test-- "make-encoder/file returns a handle" [
+	handle? enc: aom/make-encoder/with/file 64x48 fast %test.obu
+]
+--test-- "the handle molds as a file encoder" [did find mold enc "(file)"]
+--test-- "there is no buffer"              [none? enc/buffer]
+--test-- "frames are encoded into the file" [
+	all [aom/encode-frame enc frames/1  aom/encode-frame enc frames/2  aom/encode-frame enc frames/3]
+]
+--test-- "finishing returns true"           [true = aom/encode-frame enc none]
+--test-- "the file has a temporal unit per frame" [
+	3 = count-of 2 obu-types read %test.obu
+]
+--test-- "the file has the same stream as the buffer" [
+	(read %test.obu) == encode-frames fast
+]
+--rejects-- "a frame after the end"         [aom/encode-frame enc frames/1]
+--rejects-- "finishing twice"               [aom/encode-frame enc none]
+--test-- "an existing file is overwritten" [
+	write %test.obu "old content"
+	enc: aom/make-encoder/with/file 64x48 fast %test.obu
+	aom/encode-frame enc frames/1
+	aom/encode-frame enc none
+	1 = count-of 2 obu-types read %test.obu
+]
+--test-- "a file which cannot be opened is an access error" [
+	e: try [aom/make-encoder/file 64x48 %no-such-dir/test.obu]
+	all [error? e  e/type = 'access]
+]
+--test-- "an unfinished file encoder may be released" [
+	enc: aom/make-encoder/with/file 64x48 fast %test.obu
+	aom/encode-frame enc frames/1
+	release enc
+	recycle
+	did exists? %test.obu
+]
+delete %test.obu
+
+;;=============================================================================
 group "Invalid input"
 ;;=============================================================================
 

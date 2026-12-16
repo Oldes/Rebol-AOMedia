@@ -29,6 +29,7 @@ static const char *ERR_INVALID_VALUE   = "Encoder option value must be an intege
 static const char *ERR_FINISHED        = "The stream of this encoder is already finished";
 static const char *ERR_FRAME_SIZE      = "The image does not have the size of the encoder";
 static const char *ERR_NO_IMAGE        = "aom_img_alloc failed";
+static const char *ERR_WRITE           = "Failed to write the encoded stream into the file";
 
 // Returns libaom's description of the last error of `codec` (or of `res`).
 // The message is read by the host after the command returned, so it must
@@ -53,6 +54,11 @@ int AV1Encoder_free(void* hndl) {
 	if (context && context->initialized) {
 		aom_codec_destroy(&context->codec);
 		context->initialized = FALSE;
+	}
+	// An unfinished stream: the file keeps the frames written so far.
+	if (context && context->file) {
+		fclose(context->file);
+		context->file = NULL;
 	}
 	// The buffer is a Rebol series - it is left to the GC.
 	hob->series = NULL;
@@ -100,8 +106,9 @@ int AV1Encoder_mold(REBHOB *hob, REBSER *str) {
 
 	if (!str || !hob || !(context = (AOMEncoderContext*)HOB_DATA(hob))) return 0;
 	SERIES_TAIL(str) = 0;
-	APPEND_STRING(str, "%ux%u frames: %u%s",
+	APPEND_STRING(str, "%ux%u frames: %u%s%s",
 		context->cfg.g_w, context->cfg.g_h, context->frame_index,
+		context->file ? " (file)" : "",
 		context->finished ? " (finished)" : "");
 	return len;
 }
@@ -219,6 +226,7 @@ COMMAND cmd_aomedia_make_encoder(RXIFRM *frm, void *ctx) {
 	REBCNT  start  = 0, index, option;
 	u32     value, usage = AOM_USAGE_GOOD_QUALITY;
 	int     cpu_used = -1;
+	FILE   *file = NULL;
 	const char *error;
 	int width  = (int)RXA_PAIR(frm, 1).x;
 	int height = (int)RXA_PAIR(frm, 1).y;
@@ -259,10 +267,28 @@ COMMAND cmd_aomedia_make_encoder(RXIFRM *frm, void *ctx) {
 	Show_Stream_Config(&cfg);
 #endif
 
+	// The file is opened before the handle is made: the converted path is a
+	// series which nothing references, so it is used before any allocation.
+	if (RXA_REF(frm, 4)) {
+		REBSER *path;
+#ifdef TO_WINDOWS
+		path = RL_TO_LOCAL_PATH(&RXA_ARG(frm, 5), TRUE, FALSE);  // wide chars
+		if (path) file = _wfopen((const wchar_t*)SERIES_DATA(path), L"wb");
+#else
+		path = RL_TO_LOCAL_PATH(&RXA_ARG(frm, 5), TRUE, TRUE);   // UTF-8
+		if (path) file = fopen((const char*)SERIES_DATA(path), "wb");
+#endif
+		if (!file) RETURN_ERROR_ID("access", "cannot-open", 5);
+	}
+
 	hob = RL_MAKE_HANDLE_CONTEXT(Handle_AV1Encoder);
-	if (hob == NULL) RETURN_ERROR(ERR_NO_HANDLE);
+	if (hob == NULL) {
+		if (file) fclose(file);
+		RETURN_ERROR(ERR_NO_HANDLE);
+	}
 	context = (AOMEncoderContext*)HOB_DATA(hob);
-	context->cfg = cfg;
+	context->cfg  = cfg;
+	context->file = file;  // closed by the free callback from now on
 
 	// On a failure the handle is left to the GC; its free callback skips
 	// the codec, which was not initialized.
@@ -275,7 +301,8 @@ COMMAND cmd_aomedia_make_encoder(RXIFRM *frm, void *ctx) {
 		if (res != AOM_CODEC_OK) return Return_Codec_Error(frm, &context->codec, res);
 	}
 
-	hob->series = RL_MAKE_STRING(1000, FALSE);
+	// With /file there is no buffer.
+	if (!file) hob->series = RL_MAKE_STRING(1000, FALSE);
 
 	RETURN_HANDLE(hob);
 }
@@ -313,19 +340,24 @@ static void BGRA_To_I420(const REBYTE *bgra, aom_image_t *img, int width, int he
 	}
 }
 
-// Appends the encoded packets waiting in the codec to the output buffer.
-// Returns how many there were.
-static int Collect_Packets(aom_codec_ctx_t *codec, REBSER *ser) {
+// Appends the encoded packets waiting in the codec to the output buffer,
+// or writes them into the output file. Returns how many there were, or -1
+// when writing into the file failed.
+static int Collect_Packets(AOMEncoderContext *context, REBSER *ser) {
 	const aom_codec_cx_pkt_t *pkt;
 	aom_codec_iter_t iter = NULL;
 	int count = 0;
 
-	while ((pkt = aom_codec_get_cx_data(codec, &iter)) != NULL) {
+	while ((pkt = aom_codec_get_cx_data(&context->codec, &iter)) != NULL) {
 		if (pkt->kind == AOM_CODEC_CX_FRAME_PKT) {
-			REBLEN len = (REBLEN)pkt->data.frame.sz;
-			// Moves the tail by len (and may move the data).
-			RL_EXPAND_SERIES(ser, AT_TAIL, len);
-			memcpy(SERIES_DATA(ser) + SERIES_TAIL(ser) - len, pkt->data.frame.buf, len);
+			size_t len = pkt->data.frame.sz;
+			if (context->file) {
+				if (fwrite(pkt->data.frame.buf, 1, len, context->file) != len) return -1;
+			} else {
+				// Moves the tail by len (and may move the data).
+				RL_EXPAND_SERIES(ser, AT_TAIL, (REBLEN)len);
+				memcpy(SERIES_DATA(ser) + SERIES_TAIL(ser) - len, pkt->data.frame.buf, len);
+			}
 			count++;
 		}
 	}
@@ -337,12 +369,14 @@ COMMAND cmd_aomedia_encode_frame(RXIFRM *frm, void *ctx) {
 	aom_codec_err_t res;
 	aom_image_t raw;
 	REBSER *ser;
+	int count;
 
 	if (!ARG_Is_AV1Encoder(1)) RETURN_ERROR(ERR_INVALID_ENCODER);
 	context = ARG_AV1Encoder(1);
 	ser     = ARG_AV1Encoder_Series(1);
-	if (!context->initialized || !ser) RETURN_ERROR(ERR_INVALID_ENCODER);
+	if (!context->initialized) RETURN_ERROR(ERR_INVALID_ENCODER);
 	if (context->finished) RETURN_ERROR(ERR_FINISHED);
+	if (!(ser || context->file)) RETURN_ERROR(ERR_INVALID_ENCODER);
 
 	if (ARG_Is_None(2)) {
 		// Flush: with a lag the encoder holds frames back, so it is asked
@@ -350,9 +384,17 @@ COMMAND cmd_aomedia_encode_frame(RXIFRM *frm, void *ctx) {
 		do {
 			res = aom_codec_encode(&context->codec, NULL, 0, 0, 0);
 			if (res != AOM_CODEC_OK) return Return_Codec_Error(frm, &context->codec, res);
-		} while (Collect_Packets(&context->codec, ser) > 0);
+		} while ((count = Collect_Packets(context, ser)) > 0);
+		if (count < 0) RETURN_ERROR(ERR_WRITE);
 
 		context->finished = TRUE;
+		if (context->file) {
+			// The stream is complete: the file is closed and nothing is returned.
+			int failed = fclose(context->file) != 0;
+			context->file = NULL;
+			if (failed) RETURN_ERROR(ERR_WRITE);
+			return RXR_TRUE;
+		}
 		RXA_TYPE(frm, 1)   = RXT_BINARY;
 		RXA_SERIES(frm, 1) = ser;
 		RXA_INDEX(frm, 1)  = 0;
@@ -373,7 +415,7 @@ COMMAND cmd_aomedia_encode_frame(RXIFRM *frm, void *ctx) {
 		aom_img_free(&raw);
 		if (res != AOM_CODEC_OK) return Return_Codec_Error(frm, &context->codec, res);
 
-		Collect_Packets(&context->codec, ser);
+		if (Collect_Packets(context, ser) < 0) RETURN_ERROR(ERR_WRITE);
 		return RXR_TRUE;
 	}
 }
