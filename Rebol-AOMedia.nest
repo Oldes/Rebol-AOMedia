@@ -164,13 +164,13 @@ eggs: only [
 	;- Self-contained extension (static libaom) -----------------------------
 	#if Windows? [
 		"Rebol AOMedia extension: windows_x64" [
-			name: %aomedia-windows-x64
+			name: %aomedia-windows-x64.rebx
 			:make-extension :target-x64 :libaom-static
 		]
 	]
 	#if macOS? [
 		"Rebol AOMedia extension: macos_x64" [
-			name: %aomedia-macos-x64
+			name: %aomedia-macos-x64.rebx
 			:make-extension :target-x64 :libaom-static
 		]
 		"Rebol AOMedia extension: macos_arm64" [
@@ -180,7 +180,7 @@ eggs: only [
 	]
 	#if Linux? [
 		"Rebol AOMedia extension: linux_x64" [
-			name: %aomedia-linux-x64
+			name: %aomedia-linux-x64.rebx
 			:make-extension :target-x64 :libaom-static
 		]
 	]
